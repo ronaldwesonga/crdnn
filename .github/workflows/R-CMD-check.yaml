@@ -1,0 +1,132 @@
+
+name: Package verification
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  standard-check:
+    name: Standard check (${{ matrix.os }})
+
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+
+    env:
+      CRDNN_TEST_NEURAL: "false"
+      R_KEEP_PKG_SOURCE: "yes"
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::rcmdcheck
+          needs: check
+
+      - uses: r-lib/actions/check-r-package@v2
+        with:
+          args: 'c("--no-manual")'
+          build_args: 'c("--no-manual")'
+          error-on: '"warning"'
+
+  full-neural-regression:
+    name: Full neural regression (TensorFlow)
+
+    if: github.event_name == 'workflow_dispatch'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      CRDNN_TEST_NEURAL: "true"
+      KERAS_BACKEND: tensorflow
+      TF_CPP_MIN_LOG_LEVEL: "2"
+      CUDA_VISIBLE_DEVICES: "-1"
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Configure Python backend
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install tensorflow keras
+          python -m pip freeze
+          echo "RETICULATE_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::pkgload
+          needs: check
+
+      - name: Verify computational backend
+        shell: Rscript {0}
+        run: |
+          stopifnot(
+            requireNamespace("keras3", quietly = TRUE),
+            requireNamespace("reticulate", quietly = TRUE),
+            identical(keras3::config_backend(), "tensorflow"),
+            reticulate::py_module_available("tensorflow")
+          )
+          print(reticulate::py_config())
+          print(sessionInfo())
+
+      - name: Complete regression suite
+        shell: Rscript {0}
+        run: |
+          results <- testthat::test_local(
+            reporter = "summary"
+          )
+
+          d <- as.data.frame(results)
+
+          acceptance <- data.frame(
+            test_groups = nrow(d),
+            passed = sum(d$passed),
+            failed = sum(d$failed),
+            errors = sum(d$error),
+            warnings = sum(d$warning),
+            skipped = sum(d$skipped)
+          )
+
+          print(acceptance, row.names = FALSE)
+
+          stopifnot(
+            acceptance$test_groups == 6L,
+            acceptance$passed == 149L,
+            acceptance$failed == 0L,
+            acceptance$errors == 0L,
+            acceptance$warnings == 0L,
+            acceptance$skipped == 0L
+          )
+
+          cat("FULL NEURAL REGRESSION PASSED\n")
+
